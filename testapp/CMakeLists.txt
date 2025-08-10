@@ -4,20 +4,23 @@ project(testapp LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-if(MSVC)
-  # Allow user override; default to /MD (DLL runtime)
-  if(NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
-    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL$<$<CONFIG:Debug>:Debug>")
-  endif()
-endif()
+
+
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTOUIC ON)
+set(CMAKE_AUTORCC ON)
+
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
 include_directories(
   src
   ${CMAKE_SOURCE_DIR}/include
 )
 
-file(GLOB_RECURSE SRC_FILES
-  src/*.cpp
+set(SRC_FILES
+  src/main.cpp
+  src/gui/MainWindow.cpp
+  src/JoyConDecoder.cpp
 )
 
 add_executable(testapp ${SRC_FILES})
@@ -95,6 +98,7 @@ target_link_libraries(testapp
         hid
         ${VIGEM_LIB}
         simpleble::simpleble
+        Qt6::Widgets
 )
 
 if(WIN32)
@@ -108,7 +112,7 @@ if(SIMPLEBLE_C_LIB)
 endif()
 
 if(MSVC)
-  target_compile_options(testapp PRIVATE /W3 /permissive-)
+  target_compile_options(testapp PRIVATE /W3 /permissive- /utf-8)
 else()
   target_compile_options(testapp PRIVATE -Wall -Wextra -pedantic)
 endif()

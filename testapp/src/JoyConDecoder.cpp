@@ -1,6 +1,7 @@
 #include "JoyConDecoder.h"
 #include <cmath>
 #include <algorithm>
+#include <Windows.h>
 #include <ViGEm/Client.h>
 #include <ViGEm/Common.h>
 
