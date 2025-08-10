@@ -1,13 +1,8 @@
-#include <winrt/Windows.Foundation.h>
-#include <winrt/Windows.Foundation.Collections.h>
-#include <winrt/Windows.Storage.Streams.h>
-#include <winrt/Windows.Devices.Bluetooth.h>
-#include <winrt/Windows.Devices.Bluetooth.Advertisement.h>
-#include <winrt/Windows.Devices.Bluetooth.GenericAttributeProfile.h>
 #pragma comment(lib, "setupapi.lib")
 #include <iostream>
 #include <vector>
 #include <algorithm>
+#include <cctype>
 #include <thread>
 #include <mutex>
 #include <atomic>
@@ -19,17 +14,14 @@
 #include <ViGEm/Client.h>
 #include <ViGEm/Common.h>
 
-using namespace winrt;
-using namespace Windows::Devices::Bluetooth;
-using namespace Windows::Devices::Bluetooth::Advertisement;
-using namespace Windows::Devices::Bluetooth::GenericAttributeProfile;
-using namespace Windows::Storage::Streams;
-using namespace Windows::Foundation;
+#include <simpleble/Adapter.h>
+#include <simpleble/Peripheral.h>
+#include <simpleble/Service.h>
 
 constexpr uint16_t JOYCON_MANUFACTURER_ID = 1363; // Nintendo
 const std::vector<uint8_t> JOYCON_MANUFACTURER_PREFIX = { 0x01, 0x00, 0x03, 0x7E };
-const wchar_t* INPUT_REPORT_UUID = L"ab7de9be-89fe-49ad-828f-118f09df7fd2";
-const wchar_t* WRITE_COMMAND_UUID = L"649d4ac9-8eb7-4e6c-af44-1ea54fe5f005";
+const char* INPUT_REPORT_UUID = "ab7de9be-89fe-49ad-828f-118f09df7fd2";
+const char* WRITE_COMMAND_UUID = "649d4ac9-8eb7-4e6c-af44-1ea54fe5f005";
 
 PVIGEM_CLIENT vigem_client = nullptr;
 
@@ -64,7 +56,9 @@ void PrintRawNotification(const std::vector<uint8_t>& buffer)
     std::cout << std::endl;
 }
 
-void SendCustomCommands(GattCharacteristic const& characteristic)
+void SendCustomCommands(SimpleBLE::Peripheral& peripheral,
+                        const std::string& write_service_uuid,
+                        const std::string& write_char_uuid)
 {
     std::vector<std::vector<uint8_t>> commands = {
         { 0x0c, 0x91, 0x01, 0x02, 0x00, 0x04, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00 },
@@ -73,29 +67,22 @@ void SendCustomCommands(GattCharacteristic const& characteristic)
 
     for (const auto& cmd : commands)
     {
-        auto writer = DataWriter();
-        writer.WriteBytes(cmd);
-        IBuffer buffer = writer.DetachBuffer();
-
-        auto status = characteristic.WriteValueAsync(buffer, GattWriteOption::WriteWithoutResponse).get();
-
-        if (status == GattCommunicationStatus::Success)
-        {
+        try {
+            peripheral.write_command(write_service_uuid, write_char_uuid, cmd);
             std::wcout << L"Command sent successfully.\n";
-        }
-        else
-        {
+        } catch (const std::exception&) {
             std::wcout << L"Failed to send command.\n";
         }
-
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
 }
 
 struct ConnectedJoyCon {
-    BluetoothLEDevice device = nullptr;
-    GattCharacteristic inputChar = nullptr;
-    GattCharacteristic writeChar = nullptr;
+    SimpleBLE::Peripheral peripheral;
+    std::string input_service_uuid;
+    std::string input_char_uuid;
+    std::string write_service_uuid;
+    std::string write_char_uuid;
 };
 
 ConnectedJoyCon WaitForJoyCon(const std::wstring& prompt)
@@ -104,75 +91,73 @@ ConnectedJoyCon WaitForJoyCon(const std::wstring& prompt)
 
     ConnectedJoyCon cj{};
 
-    BluetoothLEDevice device = nullptr;
-    bool connected = false;
-
-    BluetoothLEAdvertisementWatcher watcher;
+    auto adapters = SimpleBLE::Adapter::get_adapters();
+    if (adapters.empty()) {
+        std::wcerr << L"No BLE adapters found.\n";
+        exit(1);
+    }
+    SimpleBLE::Adapter adapter = adapters.front();
 
     std::mutex mtx;
     std::condition_variable cv;
+    bool found = false;
 
-    watcher.Received([&](auto const&, auto const& args)
-        {
-            std::unique_lock<std::mutex> lock(mtx);
-            if (connected) return;
-
-            auto mfg = args.Advertisement().ManufacturerData();
-            for (uint32_t i = 0; i < mfg.Size(); i++)
-            {
-                auto section = mfg.GetAt(i);
-                if (section.CompanyId() != JOYCON_MANUFACTURER_ID) continue;
-                auto reader = DataReader::FromBuffer(section.Data());
-                std::vector<uint8_t> data(reader.UnconsumedBufferLength());
-                reader.ReadBytes(data);
-                if (data.size() >= JOYCON_MANUFACTURER_PREFIX.size() &&
-                    std::equal(JOYCON_MANUFACTURER_PREFIX.begin(), JOYCON_MANUFACTURER_PREFIX.end(), data.begin()))
+    adapter.set_callback_on_scan_found([&](SimpleBLE::Peripheral peripheral) {
+        if (found) return;
+        auto md = peripheral.manufacturer_data();
+        auto it = md.find(JOYCON_MANUFACTURER_ID);
+        if (it != md.end()) {
+            const auto& data = it->second;
+            if (data.size() >= JOYCON_MANUFACTURER_PREFIX.size() &&
+                std::equal(JOYCON_MANUFACTURER_PREFIX.begin(), JOYCON_MANUFACTURER_PREFIX.end(), data.begin())) {
                 {
-                    device = BluetoothLEDevice::FromBluetoothAddressAsync(args.BluetoothAddress()).get();
-                    if (!device) return;
-
-                    connected = true;
-                    watcher.Stop();
-                    cv.notify_one();
-                    return;
+                    std::lock_guard<std::mutex> lk(mtx);
+                    found = true;
+                    cj.peripheral = peripheral;
                 }
+                adapter.scan_stop();
+                cv.notify_one();
             }
-        });
+        }
+    });
 
-    watcher.ScanningMode(BluetoothLEScanningMode::Active);
-    watcher.Start();
+    adapter.scan_start();
 
     std::wcout << L"Scanning for Joy-Con... (Waiting up to 30 seconds)\n";
-
     {
         std::unique_lock<std::mutex> lock(mtx);
-        if (!cv.wait_for(lock, std::chrono::seconds(30), [&]() { return connected; }))
-        {
-            watcher.Stop();
+        if (!cv.wait_for(lock, std::chrono::seconds(30), [&]() { return found; })) {
+            adapter.scan_stop();
             std::wcerr << L"Timeout: Joy-Con not found.\n";
             exit(1);
         }
     }
 
-    cj.device = device;
-
-    auto servicesResult = device.GetGattServicesAsync().get();
-    if (servicesResult.Status() != GattCommunicationStatus::Success)
-    {
-        std::wcerr << L"Failed to get GATT services.\n";
+    try {
+        cj.peripheral.connect();
+    } catch (const std::exception&) {
+        std::wcerr << L"Failed to connect to Joy-Con.\n";
         exit(1);
     }
 
-    for (auto service : servicesResult.Services())
-    {
-        auto charsResult = service.GetCharacteristicsAsync().get();
-        if (charsResult.Status() != GattCommunicationStatus::Success) continue;
-        for (auto characteristic : charsResult.Characteristics())
-        {
-            if (characteristic.Uuid() == guid(INPUT_REPORT_UUID))
-                cj.inputChar = characteristic;
-            else if (characteristic.Uuid() == guid(WRITE_COMMAND_UUID))
-                cj.writeChar = characteristic;
+    auto services = cj.peripheral.services();
+    for (auto& service : services) {
+        auto chs = service.characteristics();
+        for (auto& ch : chs) {
+            std::string cuuid = ch.uuid();
+            // compare lowercase
+            auto tolower_str = [](std::string s) {
+                std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                return s;
+            };
+            std::string cu = tolower_str(cuuid);
+            if (cu == INPUT_REPORT_UUID) {
+                cj.input_service_uuid = service.uuid();
+                cj.input_char_uuid = ch.uuid();
+            } else if (cu == WRITE_COMMAND_UUID) {
+                cj.write_service_uuid = service.uuid();
+                cj.write_char_uuid = ch.uuid();
+            }
         }
     }
 
@@ -220,7 +205,6 @@ DS4_REPORT_EX GenerateProControllerReport(const std::vector<uint8_t>& buffer);
 
 int main()
 {
-    init_apartment();
 
     int numPlayers;
     std::wcout << L"How many players? ";
@@ -300,30 +284,26 @@ int main()
             singlePlayers.push_back({ cj, ds4_controller, config.joyconSide, config.joyconOrientation });
             auto& player = singlePlayers.back();
 
-            player.joycon.inputChar.ValueChanged([joyconSide = player.side, joyconOrientation = player.orientation, &player](GattCharacteristic const&, GattValueChangedEventArgs const& args)
-                {
-                    auto reader = DataReader::FromBuffer(args.CharacteristicValue());
-                    std::vector<uint8_t> buffer(reader.UnconsumedBufferLength());
-                    reader.ReadBytes(buffer);
-
-                    DS4_REPORT_EX report = GenerateDS4Report(buffer, joyconSide, joyconOrientation);
-
-                    auto ret = vigem_target_ds4_update_ex(vigem_client, player.ds4Controller, report);
-                    if (!VIGEM_SUCCESS(ret)) {
-                        std::wcerr << L"Failed to update DS4 EX report: 0x" << std::hex << ret << L"\n";
+            try {
+                player.joycon.peripheral.notify(
+                    player.joycon.input_service_uuid,
+                    player.joycon.input_char_uuid,
+                    [joyconSide = player.side, joyconOrientation = player.orientation, &player](SimpleBLE::ByteArray bytes) {
+                        std::vector<uint8_t> buffer(bytes.begin(), bytes.end());
+                        DS4_REPORT_EX report = GenerateDS4Report(buffer, joyconSide, joyconOrientation);
+                        auto ret = vigem_target_ds4_update_ex(vigem_client, player.ds4Controller, report);
+                        if (!VIGEM_SUCCESS(ret)) {
+                            std::wcerr << L"Failed to update DS4 EX report: 0x" << std::hex << ret << L"\n";
+                        }
                     }
-                });
-
-            auto status = player.joycon.inputChar.WriteClientCharacteristicConfigurationDescriptorAsync(
-                GattClientCharacteristicConfigurationDescriptorValue::Notify).get();
-
-            if (player.joycon.writeChar)
-                SendCustomCommands(player.joycon.writeChar);
-
-            if (status == GattCommunicationStatus::Success)
+                );
                 std::wcout << L"Notifications enabled.\n";
-            else
+            } catch (const std::exception&) {
                 std::wcout << L"Failed to enable notifications.\n";
+            }
+
+            if (!player.joycon.write_char_uuid.empty())
+                SendCustomCommands(player.joycon.peripheral, player.joycon.write_service_uuid, player.joycon.write_char_uuid);
 
             std::wcout << L"Press Enter to continue...\n";
             std::wstring dummy;
@@ -332,13 +312,13 @@ int main()
         else if (config.controllerType == DualJoyCon) {
             std::wcout << L"Please sync your RIGHT Joy-Con now.\n";
             ConnectedJoyCon rightJoyCon = WaitForJoyCon(L"Waiting for RIGHT Joy-Con...");
-            if (rightJoyCon.writeChar)
-                SendCustomCommands(rightJoyCon.writeChar);
+            if (!rightJoyCon.write_char_uuid.empty())
+                SendCustomCommands(rightJoyCon.peripheral, rightJoyCon.write_service_uuid, rightJoyCon.write_char_uuid);
 
             std::wcout << L"Please sync your LEFT Joy-Con now.\n";
             ConnectedJoyCon leftJoyCon = WaitForJoyCon(L"Waiting for LEFT Joy-Con...");
-            if (leftJoyCon.writeChar)
-                SendCustomCommands(leftJoyCon.writeChar);
+            if (!leftJoyCon.write_char_uuid.empty())
+                SendCustomCommands(leftJoyCon.peripheral, leftJoyCon.write_service_uuid, leftJoyCon.write_char_uuid);
 
             PVIGEM_TARGET ds4Controller = vigem_target_ds4_alloc();
             auto ret = vigem_target_add(vigem_client, ds4Controller);
@@ -357,37 +337,33 @@ int main()
             std::atomic<std::shared_ptr<std::vector<uint8_t>>> leftBufferAtomic{ std::make_shared<std::vector<uint8_t>>() };
             std::atomic<std::shared_ptr<std::vector<uint8_t>>> rightBufferAtomic{ std::make_shared<std::vector<uint8_t>>() };
 
-            dualPlayer->leftJoyCon.inputChar.ValueChanged([&leftBufferAtomic](GattCharacteristic const&, GattValueChangedEventArgs const& args)
-                {
-                    auto reader = DataReader::FromBuffer(args.CharacteristicValue());
-                    auto buf = std::make_shared<std::vector<uint8_t>>(reader.UnconsumedBufferLength());
-                    reader.ReadBytes(*buf);
-                    leftBufferAtomic.store(buf, std::memory_order_release);
-                });
-
-            auto statusLeft = dualPlayer->leftJoyCon.inputChar.WriteClientCharacteristicConfigurationDescriptorAsync(
-                GattClientCharacteristicConfigurationDescriptorValue::Notify).get();
-
-            if (statusLeft == GattCommunicationStatus::Success)
+            try {
+                dualPlayer->leftJoyCon.peripheral.notify(
+                    dualPlayer->leftJoyCon.input_service_uuid,
+                    dualPlayer->leftJoyCon.input_char_uuid,
+                    [&leftBufferAtomic](SimpleBLE::ByteArray bytes) {
+                        auto buf = std::make_shared<std::vector<uint8_t>>(bytes.begin(), bytes.end());
+                        leftBufferAtomic.store(buf, std::memory_order_release);
+                    }
+                );
                 std::wcout << L"LEFT Joy-Con notifications enabled.\n";
-            else
+            } catch (const std::exception&) {
                 std::wcout << L"Failed to enable LEFT Joy-Con notifications.\n";
+            }
 
-            dualPlayer->rightJoyCon.inputChar.ValueChanged([&rightBufferAtomic](GattCharacteristic const&, GattValueChangedEventArgs const& args)
-                {
-                    auto reader = DataReader::FromBuffer(args.CharacteristicValue());
-                    auto buf = std::make_shared<std::vector<uint8_t>>(reader.UnconsumedBufferLength());
-                    reader.ReadBytes(*buf);
-                    rightBufferAtomic.store(buf, std::memory_order_release);
-                });
-
-            auto statusRight = dualPlayer->rightJoyCon.inputChar.WriteClientCharacteristicConfigurationDescriptorAsync(
-                GattClientCharacteristicConfigurationDescriptorValue::Notify).get();
-
-            if (statusRight == GattCommunicationStatus::Success)
+            try {
+                dualPlayer->rightJoyCon.peripheral.notify(
+                    dualPlayer->rightJoyCon.input_service_uuid,
+                    dualPlayer->rightJoyCon.input_char_uuid,
+                    [&rightBufferAtomic](SimpleBLE::ByteArray bytes) {
+                        auto buf = std::make_shared<std::vector<uint8_t>>(bytes.begin(), bytes.end());
+                        rightBufferAtomic.store(buf, std::memory_order_release);
+                    }
+                );
                 std::wcout << L"RIGHT Joy-Con notifications enabled.\n";
-            else
+            } catch (const std::exception&) {
                 std::wcout << L"Failed to enable RIGHT Joy-Con notifications.\n";
+            }
 
             dualPlayer->updateThread = std::thread([dualPlayerPtr = dualPlayer.get(), &leftBufferAtomic, &rightBufferAtomic]()
                 {
@@ -433,31 +409,26 @@ int main()
                 exit(1);
             }
 
-            proController.inputChar.ValueChanged([ds4_controller](GattCharacteristic const&, GattValueChangedEventArgs const& args) mutable
-                {
-                    auto reader = DataReader::FromBuffer(args.CharacteristicValue());
-                    std::vector<uint8_t> buffer(reader.UnconsumedBufferLength());
-                    reader.ReadBytes(buffer);
-
-
-                    DS4_REPORT_EX report = GenerateProControllerReport(buffer);
-
-                    auto ret = vigem_target_ds4_update_ex(vigem_client, ds4_controller, report);
-                    if (!VIGEM_SUCCESS(ret)) {
-                        std::wcerr << L"Failed to update DS4 EX report: 0x" << std::hex << ret << L"\n";
+            try {
+                proController.peripheral.notify(
+                    proController.input_service_uuid,
+                    proController.input_char_uuid,
+                    [ds4_controller](SimpleBLE::ByteArray bytes) mutable {
+                        std::vector<uint8_t> buffer(bytes.begin(), bytes.end());
+                        DS4_REPORT_EX report = GenerateProControllerReport(buffer);
+                        auto ret = vigem_target_ds4_update_ex(vigem_client, ds4_controller, report);
+                        if (!VIGEM_SUCCESS(ret)) {
+                            std::wcerr << L"Failed to update DS4 EX report: 0x" << std::hex << ret << L"\n";
+                        }
                     }
-                });
-
-            auto status = proController.inputChar.WriteClientCharacteristicConfigurationDescriptorAsync(
-                GattClientCharacteristicConfigurationDescriptorValue::Notify).get();
-
-            if (proController.writeChar)
-                SendCustomCommands(proController.writeChar);
-
-            if (status == GattCommunicationStatus::Success)
+                );
                 std::wcout << L"Pro Controller notifications enabled.\n";
-            else
+            } catch (const std::exception&) {
                 std::wcout << L"Failed to enable Pro Controller notifications.\n";
+            }
+
+            if (!proController.write_char_uuid.empty())
+                SendCustomCommands(proController.peripheral, proController.write_service_uuid, proController.write_char_uuid);
 
             std::wcout << L"Press Enter to continue...\n";
             std::wstring dummy;
@@ -477,29 +448,26 @@ int main()
                 exit(1);
             }
 
-            gcController.inputChar.ValueChanged([ds4_controller](GattCharacteristic const&, GattValueChangedEventArgs const& args) mutable {
-                auto reader = DataReader::FromBuffer(args.CharacteristicValue());
-                std::vector<uint8_t> buffer(reader.UnconsumedBufferLength());
-                reader.ReadBytes(buffer);
-
-                DS4_REPORT_EX report = GenerateNSOGCReport(buffer);
-
+            try {
+                gcController.peripheral.notify(
+                    gcController.input_service_uuid,
+                    gcController.input_char_uuid,
+                    [ds4_controller](SimpleBLE::ByteArray bytes) mutable {
+                        std::vector<uint8_t> buffer(bytes.begin(), bytes.end());
+                        DS4_REPORT_EX report = GenerateNSOGCReport(buffer);
                 auto ret = vigem_target_ds4_update_ex(vigem_client, ds4_controller, report);
-                if (!VIGEM_SUCCESS(ret)) {
-                    std::wcerr << L"Failed to update DS4 EX report: 0x" << std::hex << ret << L"\n";
-                }
-                });
-
-            auto status = gcController.inputChar.WriteClientCharacteristicConfigurationDescriptorAsync(
-                GattClientCharacteristicConfigurationDescriptorValue::Notify).get();
-
-            if (gcController.writeChar)
-                SendCustomCommands(gcController.writeChar); // Optional, only if NSO GC expects init commands
-
-            if (status == GattCommunicationStatus::Success)
+                        if (!VIGEM_SUCCESS(ret)) {
+                            std::wcerr << L"Failed to update DS4 EX report: 0x" << std::hex << ret << L"\n";
+                        }
+                    }
+                );
                 std::wcout << L"NSO GC Controller notifications enabled.\n";
-            else
+            } catch (const std::exception&) {
                 std::wcout << L"Failed to enable NSO GC Controller notifications.\n";
+            }
+
+            if (!gcController.write_char_uuid.empty())
+                SendCustomCommands(gcController.peripheral, gcController.write_service_uuid, gcController.write_char_uuid); // Optional
 
             std::wcout << L"Press Enter to continue...\n";
             std::wstring dummy;
