@@ -8,15 +8,13 @@
 #include <QSlider>
 #include <memory>
 #include <vector>
+#include <atomic>
 
 #include <simpleble/Adapter.h>
 #include <simpleble/Peripheral.h>
 
-#include <Windows.h>
-#include <ViGEm/Client.h>
-#include <ViGEm/Common.h>
-
 #include "../JoyConDecoder.h"
+#include "../hid/VirtualGamepad.h"
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -34,7 +32,6 @@ private slots:
 private:
     void appendLog(const QString& line);
     void subscribeInput(SimpleBLE::Peripheral& p, bool isLeft);
-    void ensureVigem();
     void sendInitCommands(SimpleBLE::Peripheral& p,
                           const std::string& write_service_uuid,
                           const std::string& write_char_uuid);
@@ -54,8 +51,7 @@ private:
     SimpleBLE::Peripheral rightJoycon;
     SimpleBLE::Peripheral lastFound;
 
-    PVIGEM_CLIENT vigemClient {nullptr};
-    PVIGEM_TARGET ds4 {nullptr};
+    std::unique_ptr<VirtualGamepad> gamepad;
     std::atomic<float> mouseSensitivity {1.0f};
 };
 

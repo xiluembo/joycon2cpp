@@ -2,8 +2,12 @@
 #include <vector>
 #include <utility>
 #include <cstdint>
+#ifdef _WIN32
 #include <Windows.h>
 #include <ViGEm/Client.h>
+#else
+#include "hid/Ds4Report.h"
+#endif
 
 enum class JoyConSide { Left, Right };
 enum class JoyConOrientation { Upright, Sideways };
@@ -11,13 +15,13 @@ enum class JoyConOrientation { Upright, Sideways };
 struct StickData {
     int16_t x;
     int16_t y;
-    BYTE rx;
-    BYTE ry;
+    uint8_t rx;
+    uint8_t ry;
 };
 
 struct MotionData {
-    SHORT gyroX, gyroY, gyroZ;
-    SHORT accelX, accelY, accelZ;
+    int16_t gyroX, gyroY, gyroZ;
+    int16_t accelX, accelY, accelZ;
 };
 
 // Pass side and orientation explicitly now:

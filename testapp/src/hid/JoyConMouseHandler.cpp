@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
-#include <Windows.h>
+#include <iostream>
 
 // Button masks for Joy-Con 2 (from JoyConDecoder.cpp)
 constexpr uint32_t BUTTON_A_MASK_RIGHT = 0x000800;
@@ -25,7 +25,7 @@ constexpr uint32_t BUTTON_STICK_MASK_LEFT = 0x000800;
 constexpr uint32_t TRIGGER_LT_MASK = 0x000080;
 constexpr uint32_t TRIGGER_RT_MASK = 0x008000;
 
-JoyConMouseHandler::JoyConMouseHandler() 
+JoyConMouseHandler::JoyConMouseHandler()
     : m_isActive(false)
     , m_sensitivity(1.0f)
     , m_leftButtonStates{}
@@ -33,7 +33,7 @@ JoyConMouseHandler::JoyConMouseHandler()
     , m_previousMouseRaw{0, 0}
     , m_hasValidPreviousCoords(false)
 {
-    m_virtualMouse = std::make_unique<VirtualMouse>();
+    m_virtualMouse = CreateVirtualMouse();
 }
 
 JoyConMouseHandler::~JoyConMouseHandler() {
@@ -154,7 +154,7 @@ void JoyConMouseHandler::ProcessMouseMovement(const std::vector<uint8_t>& buffer
         m_virtualMouse->MoveMouse(finalDeltaX, finalDeltaY);
         
         // Log actual mouse movement
-        OutputDebugStringA(("Mouse move: " + std::to_string(finalDeltaX) + ", " + std::to_string(finalDeltaY) + "\n").c_str());
+        std::cout << "Mouse move: " << finalDeltaX << ", " << finalDeltaY << std::endl;
     }
 
     // No need to update previous coordinates since DecodeMouseRaw handles this internally

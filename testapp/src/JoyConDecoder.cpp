@@ -1,9 +1,13 @@
 #include "JoyConDecoder.h"
 #include <cmath>
 #include <algorithm>
+#ifdef _WIN32
 #include <Windows.h>
 #include <ViGEm/Client.h>
 #include <ViGEm/Common.h>
+#else
+#include "hid/Ds4Report.h"
+#endif
 
 #include <cstdint>
 #include <vector>
@@ -85,7 +89,7 @@ void EncodeDS4Touch(DS4_TOUCH& touch, uint8_t trackingId, uint16_t x, uint16_t y
 }
 
 static void decode_triggers_shoulders(uint32_t state, bool isLeft, bool upright,
-    BYTE& leftTrigger, BYTE& rightTrigger,
+    uint8_t& leftTrigger, uint8_t& rightTrigger,
     bool& leftShoulder, bool& rightShoulder) {
 
     leftTrigger = (state & 0x000080) ? 255 : 0;
@@ -103,7 +107,7 @@ static void decode_triggers_shoulders(uint32_t state, bool isLeft, bool upright,
 
 DS4_REPORT_EX GenerateDS4Report(const std::vector<uint8_t>& buffer, JoyConSide side, JoyConOrientation orientation) {
     DS4_REPORT_EX report{};
-    DS4_REPORT_INIT(reinterpret_cast<PDS4_REPORT>(&report.Report));
+    DS4_REPORT_INIT(&report.Report);
 
     if (buffer.size() < 0x3C) return report;
 
@@ -131,14 +135,14 @@ DS4_REPORT_EX GenerateDS4Report(const std::vector<uint8_t>& buffer, JoyConSide s
         else if (left) dpad = DS4_BUTTON_DPAD_WEST;
         else if (right) dpad = DS4_BUTTON_DPAD_EAST;
 
-        DS4_SET_DPAD(reinterpret_cast<PDS4_REPORT>(&report.Report), static_cast<DS4_DPAD_DIRECTIONS>(dpad));
+        DS4_SET_DPAD(&report.Report, static_cast<DS4_DPAD_DIRECTIONS>(dpad));
 
         if (state & BUTTON_MINUS_MASK_LEFT)   report.Report.wButtons |= DS4_BUTTON_SHARE;
         if (state & BUTTON_L_MASK_LEFT)       report.Report.wButtons |= DS4_BUTTON_SHOULDER_LEFT;
         if (state & BUTTON_STICK_MASK_LEFT)   report.Report.wButtons |= DS4_BUTTON_THUMB_LEFT;
     }
     else {
-        DS4_SET_DPAD(reinterpret_cast<PDS4_REPORT>(&report.Report), DS4_BUTTON_DPAD_NONE);
+        DS4_SET_DPAD(&report.Report, DS4_BUTTON_DPAD_NONE);
 
         if (state & BUTTON_A_MASK_RIGHT)      report.Report.wButtons |= DS4_BUTTON_CIRCLE;
         if (state & BUTTON_B_MASK_RIGHT)      report.Report.wButtons |= DS4_BUTTON_TRIANGLE;
@@ -154,7 +158,7 @@ DS4_REPORT_EX GenerateDS4Report(const std::vector<uint8_t>& buffer, JoyConSide s
     report.Report.sCurrentTouch.bPacketCounter++;
     EncodeDS4Touch(report.Report.sCurrentTouch, 1, touchX, touchY);
 
-    BYTE leftTrigger = 0, rightTrigger = 0;
+    uint8_t leftTrigger = 0, rightTrigger = 0;
     bool leftShoulder = false, rightShoulder = false;
     decode_triggers_shoulders(state, isLeft, upright, leftTrigger, rightTrigger, leftShoulder, rightShoulder);
 
@@ -163,8 +167,8 @@ DS4_REPORT_EX GenerateDS4Report(const std::vector<uint8_t>& buffer, JoyConSide s
     if (leftTrigger)   report.Report.wButtons |= DS4_BUTTON_TRIGGER_LEFT;
     if (rightTrigger)  report.Report.wButtons |= DS4_BUTTON_TRIGGER_RIGHT;
 
-    report.Report.bThumbLX = static_cast<BYTE>((stickX / 32767.0f) * 127 + 128);
-    report.Report.bThumbLY = static_cast<BYTE>((stickY / 32767.0f) * 127 + 128);
+    report.Report.bThumbLX = static_cast<uint8_t>((stickX / 32767.0f) * 127 + 128);
+    report.Report.bThumbLY = static_cast<uint8_t>((stickY / 32767.0f) * 127 + 128);
 
     report.Report.wAccelX = to_signed_16(buffer[0x30], buffer[0x31]);
     report.Report.wAccelY = to_signed_16(buffer[0x32], buffer[0x33]);
@@ -180,7 +184,7 @@ DS4_REPORT_EX GenerateDS4Report(const std::vector<uint8_t>& buffer, JoyConSide s
 DS4_REPORT_EX GenerateDualJoyConDS4Report(const std::vector<uint8_t>& leftBuffer, const std::vector<uint8_t>& rightBuffer)
 {
     DS4_REPORT_EX report{};
-    DS4_REPORT_INIT(reinterpret_cast<PDS4_REPORT>(&report.Report));
+    DS4_REPORT_INIT(&report.Report);
 
     if (leftBuffer.size() < 0x3C && rightBuffer.size() < 0x3C) {
         return report;
@@ -219,7 +223,7 @@ DS4_REPORT_EX GenerateDualJoyConDS4Report(const std::vector<uint8_t>& leftBuffer
     uint32_t leftState = (leftBuffer[4] << 16) | (leftBuffer[5] << 8) | leftBuffer[6];
     uint32_t rightState = (rightBuffer[3] << 16) | (rightBuffer[4] << 8) | rightBuffer[5];
 
-    BYTE lt = 0, rt = 0;
+    uint8_t lt = 0, rt = 0;
     bool ls = false, rs = false;
 
     decode_triggers_shoulders(leftState, true, true, lt, rt, ls, rs);
@@ -302,7 +306,7 @@ constexpr uint64_t TRIGGER_RT_MASK = 0x008000000000;
 DS4_REPORT_EX GenerateProControllerReport(const std::vector<uint8_t>& buffer)
 {
     DS4_REPORT_EX report{};
-    DS4_REPORT_INIT(reinterpret_cast<PDS4_REPORT>(&report.Report));
+    DS4_REPORT_INIT(&report.Report);
 
     if (buffer.size() < 0x3C) {
         return report;
@@ -340,7 +344,7 @@ DS4_REPORT_EX GenerateProControllerReport(const std::vector<uint8_t>& buffer)
     else if (left) dpad = DS4_BUTTON_DPAD_WEST;
     else if (right) dpad = DS4_BUTTON_DPAD_EAST;
 
-    DS4_SET_DPAD(reinterpret_cast<PDS4_REPORT>(&report.Report), static_cast<DS4_DPAD_DIRECTIONS>(dpad));
+    DS4_SET_DPAD(&report.Report, static_cast<DS4_DPAD_DIRECTIONS>(dpad));
 
     report.Report.bTriggerL = (state & TRIGGER_LT_MASK) ? 255 : 0;
     report.Report.bTriggerR = (state & TRIGGER_RT_MASK) ? 255 : 0;
@@ -368,7 +372,7 @@ DS4_REPORT_EX GenerateProControllerReport(const std::vector<uint8_t>& buffer)
 DS4_REPORT_EX GenerateNSOGCReport(const std::vector<uint8_t>& buffer)
 {
     DS4_REPORT_EX report{};
-    DS4_REPORT_INIT(reinterpret_cast<PDS4_REPORT>(&report.Report));
+    DS4_REPORT_INIT(&report.Report);
 
     if (buffer.size() < 0x3C) {
         return report;
@@ -406,7 +410,7 @@ DS4_REPORT_EX GenerateNSOGCReport(const std::vector<uint8_t>& buffer)
     else if (left) dpad = DS4_BUTTON_DPAD_WEST;
     else if (right) dpad = DS4_BUTTON_DPAD_EAST;
 
-    DS4_SET_DPAD(reinterpret_cast<PDS4_REPORT>(&report.Report), static_cast<DS4_DPAD_DIRECTIONS>(dpad));
+    DS4_SET_DPAD(&report.Report, static_cast<DS4_DPAD_DIRECTIONS>(dpad));
 
     report.Report.bTriggerL = (state & TRIGGER_LT_MASK) ? 255 : 0;
     report.Report.bTriggerR = (state & TRIGGER_RT_MASK) ? 255 : 0;
