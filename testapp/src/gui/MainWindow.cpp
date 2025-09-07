@@ -13,7 +13,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     btnScan = new QPushButton("Scan Joy-Con");
     btnPairLeft = new QPushButton("Pair LEFT");
     btnPairRight = new QPushButton("Pair RIGHT");
-    btnCreateDS4 = new QPushButton("Create DS4 (ViGEm)");
+    btnCreateDS4 = new QPushButton("Create Virtual Gamepad");
     h1->addWidget(btnScan);
     h1->addWidget(btnPairLeft);
     h1->addWidget(btnPairRight);
@@ -46,15 +46,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 }
 
 MainWindow::~MainWindow() {
-    if (ds4) {
-        vigem_target_remove(vigemClient, ds4);
-        vigem_target_free(ds4);
-        ds4 = nullptr;
-    }
-    if (vigemClient) {
-        vigem_disconnect(vigemClient);
-        vigem_free(vigemClient);
-        vigemClient = nullptr;
+    if (gamepad) {
+        gamepad->Shutdown();
     }
 }
 
@@ -62,32 +55,17 @@ void MainWindow::appendLog(const QString& line) {
     log->append(line);
 }
 
-void MainWindow::ensureVigem() {
-    if (vigemClient) return;
-    vigemClient = vigem_alloc();
-    if (!vigemClient) {
-        appendLog("Failed to allocate ViGEm client.");
-        return;
-    }
-    auto ret = vigem_connect(vigemClient);
-    if (!VIGEM_SUCCESS(ret)) {
-        appendLog("Failed to connect to ViGEm bus.");
-        return;
-    }
-    appendLog("ViGEm connected.");
-}
-
 void MainWindow::onCreateDS4() {
-    ensureVigem();
-    if (!vigemClient) return;
-    if (ds4) return;
-    ds4 = vigem_target_ds4_alloc();
-    auto ret = vigem_target_add(vigemClient, ds4);
-    if (!VIGEM_SUCCESS(ret)) {
-        appendLog("Failed to add DS4 target.");
-        return;
+    if (!gamepad) {
+        gamepad = CreateVirtualGamepad();
     }
-    appendLog("DS4 target created.");
+    if (gamepad && !gamepad->IsActive()) {
+        if (gamepad->Initialize()) {
+            appendLog("Virtual gamepad created.");
+        } else {
+            appendLog("Failed to create virtual gamepad.");
+        }
+    }
 }
 
 void MainWindow::onScanClicked() {
@@ -149,7 +127,7 @@ void MainWindow::subscribeInput(SimpleBLE::Peripheral& p, bool isLeft) {
         }
         appendLog(QString("Subscribing: ") + QString::fromStdString(p.identifier()));
         p.notify(input_service, input_char, [this, isLeft](SimpleBLE::ByteArray bytes){
-            if (!ds4) return;
+            if (!gamepad || !gamepad->IsActive()) return;
             std::vector<uint8_t> buf(bytes.begin(), bytes.end());
             DS4_REPORT_EX report;
             if (isLeft && !buf.empty()) {
@@ -159,7 +137,7 @@ void MainWindow::subscribeInput(SimpleBLE::Peripheral& p, bool isLeft) {
             } else {
                 return;
             }
-            vigem_target_ds4_update_ex(vigemClient, ds4, report);
+            gamepad->SendReport(report);
         });
         appendLog("Notifications enabled.");
     } catch (const std::exception&) {
